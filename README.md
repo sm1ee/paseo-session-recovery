@@ -118,6 +118,8 @@ Explicit stops and completed goals are never automatically resumed. A completed 
 
 Unknown interruptions go to review. Temporary provider errors are retried only when enabled and when their code is recognized. Codex's exact "Selected model is at capacity. Please try a different model." error is also recognized when Paseo omits the error code. This uses the same delay and attempt limits and continues the existing session without switching models. Uncertain delivery is not automatically retried, even after another restart. Open the conversation to check the result.
 
+Usage limits are not interruptions. Before an automatic recovery, goal continuation, goal reconnection, or blocked-goal resume, the plugin reads the account usage that Paseo associates with the session. When a usage window has no quota left before its reset and no credit balance remains, nothing is sent and the session moves to review with the usage-limit reason. A turn that fails with a recognized usage, quota, or billing limit, such as Codex's "You've hit your usage limit", is classified the same way and is never retried automatically, even with temporary-error retries on. Only the classification is saved, not the provider text. **Resume…** is not blocked, so you can continue manually after the limit resets. Without a usage report for the session, or when the report cannot be read within five seconds, recovery follows the rules above.
+
 Worker birth times distinguish daemon restarts from plugin reloads, including when the supervisor stays alive. Graceful shutdown detection uses Paseo 0.11.4 and 0.12.0's removal of the local credential before closing sessions. A runtime close without shutdown evidence requires review.
 
 An active goal is saved intent, not proof of a running turn. With the session connection companion installed, selected active goals can reconnect their existing provider after a daemon restart or an observation gap. The plugin opens the same saved session through Paseo's shared loader, then waits for the provider's native turn before considering a fallback message. It does not cycle Pause/Resume, create a replacement goal, or reset its budget. Reconnection counts toward the selected goal's continuation limit. User stops, pending input, changed conversations, exclusions, and uncertain delivery still block recovery. Goals that are not selected keep the ordinary interruption rules.
@@ -144,7 +146,7 @@ paseo plugin install /absolute/path/to/paseo-session-recovery
 
 Reload plugin changes with `paseo plugin reload session-recovery`. Installing a new daemon companion requires loading it at daemon startup; a plugin reload alone cannot install that bridge. Goal entries retry a failed initial session lookup and rebuild after reconnecting, including on mobile clients. A supported provider entry is registered before any goal-state request. Goal checks run for mounted composers, rather than scanning every saved session on each connected client.
 
-For a direct Git installation, use `paseo plugin add git:sm1ee/paseo-session-recovery --ref v0.6.15`. The public registry listing requires a separate review.
+For a direct Git installation, use `paseo plugin add git:sm1ee/paseo-session-recovery --ref v0.6.16`. The public registry listing requires a separate review.
 
 ### Session connection companion
 

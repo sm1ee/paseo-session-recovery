@@ -45,17 +45,18 @@ function fixture(options: Record<string, unknown> = {}) {
   const send = vi.fn(async (_id: string, _prompt: string, _messageId: string, _expected: Agent, check: () => void) => { check(); });
   const connection = vi.fn(async () => "loaded" as "loaded" | "detached" | "unknown");
   const reconnectSession = vi.fn(async (_id: string, _expected: Agent, check: () => void) => { check(); return structuredClone(a); });
+  const usageExhausted = vi.fn(async (_id: string) => false);
   const settings = preferences.schema.parse(options);
   const hosts: RecoveryHost[] = [];
   const create = (bootKey: string) => {
     const host: RecoveryHost = { bootKey, serverId: "host", store, fetch, workspace: getWorkspace,
-      shuttingDown: vi.fn(async () => shuttingDown), goal, goalDetails, editGoal, controlGoal, supportsGoalCommand, resumeBlockedGoal, connection, reconnectSession, send, close: vi.fn(async () => {}) };
+      shuttingDown: vi.fn(async () => shuttingDown), goal, goalDetails, editGoal, controlGoal, supportsGoalCommand, resumeBlockedGoal, connection, reconnectSession, usageExhausted, send, close: vi.fn(async () => {}) };
     hosts.push(host); service = new RecoveryService(async () => host, () => clock, false); return service;
   };
   create("boot-a");
   const event = (value: Omit<RecoveryEvent, "agent">) => service.observe({ ...value, agent: { ...hook, parentAgentId: a.parentId } } as RecoveryEvent);
   return {
-    a, others, workspace, settings, store, fetch, getWorkspace, goal, goalDetails, editGoal, controlGoal, supportsGoalCommand, resumeBlockedGoal, connection, reconnectSession, send, hosts,
+    a, others, workspace, settings, store, fetch, getWorkspace, goal, goalDetails, editGoal, controlGoal, supportsGoalCommand, resumeBlockedGoal, connection, reconnectSession, usageExhausted, send, hosts,
     setDetails: (value: CodexGoalDetails | null) => { details = value; },
     setGoal: (reading: GoalReading) => { goalReading = reading; },
     get service() { return service; },
@@ -164,6 +165,25 @@ describe("일시 장애와 데몬 종료 뒤 선택한 Goal 복구", () => {
     f.advance(60_000); await f.service.scanNow();
     expect(f.reconnectSession).toHaveBeenCalledOnce(); expect(f.resumeBlockedGoal).not.toHaveBeenCalled(); expect(f.controlGoal).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
     expect(f.saved.records.session.goal).toMatchObject({ selectedKey: active.key, attempts: 1 });
+  });
+  it("데몬 종료 뒤 계정 사용량이 소진됐으면 선택 Goal을 재연결하지 않고 검토로 남긴다", async () => {
+    const f = await selected(); f.idle(); await f.service.scanNow();
+    f.a.status = "closed"; f.connection.mockResolvedValue("detached"); f.usageExhausted.mockResolvedValue(true);
+    await f.restart(); f.advance(60_000); await f.service.scanNow();
+    expect(f.reconnectSession).not.toHaveBeenCalled(); expect(f.resumeBlockedGoal).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
+    expect(f.saved.records.session).toMatchObject({ phase: "review", reason: "usage_limit" }); expect(f.saved.records.session.goalInterruption).toBeUndefined();
+    expect(f.saved.records.session.goal).toMatchObject({ selectedKey: active.key, attempts: 0 });
+    await f.restart("boot-c"); f.advance(HOUR); await f.service.scanNow(); expect(f.reconnectSession).not.toHaveBeenCalled();
+  });
+  it("일시 장애로 멈춘 Goal도 계정 사용량이 소진됐으면 네이티브 재개하지 않는다", async () => {
+    const f = await selected(); await failed(f); f.usageExhausted.mockResolvedValue(true);
+    f.advance(60_000); await f.service.scanNow();
+    expect(f.resumeBlockedGoal).not.toHaveBeenCalled(); expect(f.saved.records.session.reason).toBe("usage_limit");
+  });
+  it("사용량 한도로 실패한 선택 Goal은 일시 장애로 재개하지 않는다", async () => {
+    const f = await selected(); await failed(f, "turn-1", "usage_limit"); f.advance(HOUR); await f.service.scanNow();
+    expect(f.saved.records.session.reason).toBe("usage_limit"); expect(f.saved.records.session.goalInterruption).toBeUndefined();
+    expect(f.resumeBlockedGoal).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
   });
   it.each(["codex", "omp", "opencode", "claude"] as const)("데몬 종료 뒤 %s Goal은 예산을 초기화하지 않고 재연결한다", async (source) => {
     const f = await selected(); const reading = { ...active, source, nativeContinuation: source !== "codex" };
@@ -1149,6 +1169,12 @@ describe("goal continuation", () => {
     expect(f.send).toHaveBeenCalledTimes(1); expect(f.send.mock.calls[0][1]).toContain("goal was still active");
     expect(f.saved.records.session.goal?.attempts).toBe(1);
   });
+  it("holds a goal continuation while the account usage is exhausted", async () => {
+    const f = fixture({ continueGoals: true }); f.setGoal(active); await select(f); await ended(f);
+    f.usageExhausted.mockResolvedValue(true); f.advance(60_000); await f.service.scanNow(); await f.service.scanNow();
+    expect(f.send).not.toHaveBeenCalled(); expect(f.saved.records.session.reason).toBe("usage_limit"); expect(f.saved.records.session.goal?.attempts).toBe(0);
+    expect(await f.service.goalControl("session", true)).toMatchObject({ note: "The account usage limit is reached; automatic recovery is held" });
+  });
   it("does not treat an old finished marker as completion of an unobserved continuation", async () => {
     const f = fixture({ continueGoals: true }); f.setGoal(active); await select(f); await ended(f);
     f.advance(60_000); await f.service.scanNow();
@@ -1395,6 +1421,37 @@ describe("restart recovery", () => {
   });
 });
 describe("bounded attempts and delivery", () => {
+  it("holds daemon-restart recovery for review while the account usage is exhausted", async () => {
+    const f = fixture(); await f.track(); f.idle(); await f.restart(); f.usageExhausted.mockResolvedValue(true);
+    f.advance(60_000); await f.service.scanNow();
+    expect(f.usageExhausted).toHaveBeenCalledWith("session"); expect(f.send).not.toHaveBeenCalled();
+    expect(f.row()).toMatchObject({ phase: "review", reason: "usage_limit", canResume: true });
+    f.advance(HOUR); await f.service.scanNow(); await f.restart("boot-c"); f.advance(HOUR); await f.service.scanNow();
+    expect(f.send).not.toHaveBeenCalled(); expect(f.saved.records.session.attempts).toBe(0);
+  });
+  it("lets the user resume a usage hold manually", async () => {
+    const f = fixture(); await f.track(); f.idle(); await f.restart(); f.usageExhausted.mockResolvedValue(true);
+    f.advance(60_000); await f.service.scanNow();
+    const preview = await f.service.prepare("session"); await f.service.resume(preview.token);
+    expect(f.send).toHaveBeenCalledOnce(); expect(f.saved.records.session).toMatchObject({ phase: "resumed", reason: "sent" });
+  });
+  it("keeps daemon-restart recovery when the usage report cannot be read", async () => {
+    const f = fixture(); await f.track(); f.idle(); await f.restart(); f.usageExhausted.mockRejectedValue(new Error("Usage unavailable"));
+    f.advance(60_000); await f.service.scanNow(); expect(f.send).toHaveBeenCalledOnce();
+  });
+  it("never retries a usage-limit failure, even with transient retries on", async () => {
+    const f = fixture({ retryTransientErrors: true }); await f.track(); f.idle();
+    await f.event({ kind: "end", turnId: "turn-1", outcome: { kind: "failed", error: { code: "usage_limit" } } } as Omit<RecoveryEvent, "agent">);
+    expect(f.row()).toMatchObject({ phase: "review", reason: "usage_limit" });
+    f.advance(HOUR); await f.service.scanNow(); await f.restart(); f.advance(HOUR); await f.service.scanNow();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it("holds a transient retry once the account usage is exhausted", async () => {
+    const f = fixture({ retryTransientErrors: true }); await f.track(); f.idle();
+    await f.event({ kind: "end", turnId: "turn-1", outcome: { kind: "failed", error: { code: "server_overloaded" } } } as Omit<RecoveryEvent, "agent">);
+    f.usageExhausted.mockResolvedValue(true); f.advance(60_000); await f.service.scanNow();
+    expect(f.row()?.reason).toBe("usage_limit"); expect(f.send).not.toHaveBeenCalled();
+  });
   it("retries a normalized Codex capacity failure with bounded backoff in the same session", async () => {
     const f = fixture({ retryTransientErrors: true, maxAttempts: 2 }); await f.track(); f.idle();
     for (const [index, delay] of [60_000, 120_000].entries()) {

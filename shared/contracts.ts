@@ -23,7 +23,7 @@ export const preferences = defineSettings({
 export type Preferences = z.output<typeof preferences.schema>;
 export const phaseSchema = z.enum(["watching", "waiting", "interrupted", "scheduled", "review", "sending", "resumed", "completed", "stopped", "dismissed"]);
 export const reasonSchema = z.enum([
-  "active", "input", "daemon_restart", "shutdown", "runtime_closed", "monitor_gap", "unknown_end", "transient_error", "provider_error",
+  "active", "input", "daemon_restart", "shutdown", "runtime_closed", "monitor_gap", "unknown_end", "transient_error", "provider_error", "usage_limit",
   "attempt_limit", "too_old", "subagent", "parent_unavailable", "workspace_unavailable", "no_history", "unknown_state", "new_activity", "finished",
   "user_stop", "archived", "missing", "excluded", "disabled", "uncertain_send", "sent", "reconnected", "dismissed",
   "goal_check", "goal_active", "goal_paused", "goal_blocked", "goal_limited", "goal_complete", "goal_cleared", "goal_unknown", "goal_limit", "goal_disabled", "goal_unselected", "goal_recovery_disabled",
@@ -36,6 +36,7 @@ export const reasonText: Record<Reason, string> = {
   runtime_closed: "The session closed; the cause could not be confirmed", monitor_gap: "The monitor was stopped or reloaded during this turn",
   unknown_end: "The turn stopped without a matching end event", transient_error: "The provider reported a temporary connection or service error",
   provider_error: "The provider reported an error; review it in the session", attempt_limit: "Automatic retry limit reached",
+  usage_limit: "The account usage limit is reached; automatic recovery is held",
   too_old: "The interruption is older than the recovery window", subagent: "Subagent recovery requires review",
   parent_unavailable: "A parent is active, archived, missing, or waiting for input", workspace_unavailable: "The workspace is archived, missing, or being archived",
   no_history: "Provider history is unavailable", unknown_state: "The session state could not be verified", new_activity: "The conversation changed after the interruption",

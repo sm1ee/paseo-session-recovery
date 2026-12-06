@@ -217,6 +217,7 @@ export class RecoveryService {
             if (!r.humanRequired && await host.shuttingDown()) this.set(r, "interrupted", "shutdown");
             else { delete r.goalInterruption; this.set(r, "stopped", "user_stop"); this.audit(r, "stopped"); }
           } else if (r.humanRequired) this.review(r, "input");
+          else if (event.outcome.error.code === "usage_limit") { delete r.goalInterruption; this.review(r, "usage_limit"); }
           else if (isTransient(event.outcome.error.code) && isSelectedGoal(r) && (r.goal?.state === "active" || r.goalInterruption?.key === r.goal?.key)) {
             r.goalInterruption = { key: r.goal!.key!, cause: "transient_error", at: r.goalInterruption?.at ?? at,
               ...(r.goal!.identity ? { identity: r.goal!.identity } : {}) };
@@ -246,6 +247,14 @@ export class RecoveryService {
     let reason = snapshotBlock(agent, r, workspace);
     if (!reason && agent && await this.parentBlock(agent, host)) reason = "parent_unavailable";
     return { agent, reason };
+  }
+  // Automatic recovery waits while the account Paseo associates with the
+  // session has no usage left. An unavailable report keeps the earlier behavior.
+  private async usageHeld(r: RecordEntry, host: RecoveryHost, guard: () => void): Promise<boolean> {
+    const exhausted = await host.usageExhausted?.(r.id).catch(() => false) ?? false;
+    guard();
+    if (exhausted) { delete r.goalInterruption; this.review(r, "usage_limit"); }
+    return exhausted;
   }
   private async inspectGoal(r: RecordEntry, host: RecoveryHost): Promise<void> {
     const reading = await host.goal?.(r.id, { allowTimeline: false, ...(r.goal?.selectedKey ? { inspectOmp: true } : {}) }) ?? { state: "unknown" as const, key: null, evidence: false };
@@ -396,6 +405,7 @@ export class RecoveryService {
       this.set(r, "review", "goal_check"); return;
     }
     if (!reconnect && reading.source === "omp") { this.review(r, "goal_unknown"); return; }
+    if (await this.usageHeld(r, host, guard)) return;
     const messageId = `session-recovery-goal-${randomUUID()}`;
     interruption.sessionId = agent.sessionId ?? null;
     this.set(r, "sending", interruption.cause); r.attemptMessageId = messageId;
@@ -459,6 +469,7 @@ export class RecoveryService {
       if (manual) throw new RecoveryError("The session cannot be resumed in its current state. Open it and review the latest state."); return;
     }
     if (ticket && (ticket.revision !== r.revision || ticket.fingerprint !== fingerprint(result.agent))) throw new RecoveryError("The session changed after the preview. Prepare recovery again.");
+    if (!manual && await this.usageHeld(r, host, guard)) { await this.persist(); return; }
     if (recoverGoal && !manual && host.connection && host.reconnectSession) {
       const connection = await host.connection(r.id); guard();
       if (connection === "detached") {
@@ -872,6 +883,7 @@ export class RecoveryService {
         value.note = excluded ? reasonText.excluded : uncertain ? reasonText.uncertain_send : !value.automatic ? "Automatic goal continuation is off in Settings."
           : r?.humanRequired || a.pendingPermissions > 0 ? reasonText.input : value.attempts >= value.maxAttempts ? reasonText.goal_limit
           : r && interruptedGoal(r) ? reasonText[r.reason]
+          : r?.phase === "review" && r.reason === "usage_limit" ? reasonText.usage_limit
           : snapshotOnly ? "Showing the last checked goal state. Automatic continuation verifies the current state again before sending."
           : needsNativeOmp ? "Use Start goal to register this request as an OMP native goal. Extra continuation does not start it."
           : reading.source === "devin" ? "Devin manages native goal continuation. Paused or blocked goals require an explicit Resume; this toggle never sends an extra continuation prompt."
