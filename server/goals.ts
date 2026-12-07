@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import type { ScheduleSnapshot } from "../shared/schedules";
 
 export type GoalState = "active" | "paused" | "blocked" | "limited" | "complete" | "cleared" | "unknown";
 export type GoalSource = "codex" | "opencode" | "claude" | "omp" | "devin";
 export interface GoalReading { state: GoalState; key: string | null; evidence: boolean; modeId?: string; source?: GoalSource | "timeline"; nativeContinuation?: boolean; identity?: string }
 export interface GoalDetails {
+  schedules?: ScheduleSnapshot | null;
   reading: GoalReading; objective: string | null; revision: string;
   identity?: string;
   sessionControls?: boolean;
